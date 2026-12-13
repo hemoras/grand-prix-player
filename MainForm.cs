@@ -772,8 +772,12 @@ internal sealed class MainForm : Form
     private void ShowAudioMapDialog()
     {
         if (_audioOrder.Count == 0) return;
-        using var dlg = new AudioMapDialog(_audioOrder, _currentAid, _settings.ShowAudioMapOnOpen, _settings.RememberAudioOrder);
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        using var dlg = new AudioMapDialog(_audioOrder, _currentAid, _settings.ShowAudioMapOnOpen, _settings.RememberAudioOrder,
+            _settings.AudioMapDialogSize);
+        var answer = dlg.ShowDialog(this);
+        _settings.AudioMapDialogSize = dlg.FinalSize ?? _settings.AudioMapDialogSize;
+        _settings.Save();
+        if (answer != DialogResult.OK) return;
         _audioOrder = dlg.Result.ToList();
         _settings.ShowAudioMapOnOpen = dlg.ShowOnOpen;
         _settings.RememberAudioOrder = dlg.Remember;
@@ -789,21 +793,23 @@ internal sealed class MainForm : Form
 
     // ---- Piste audio principale de chaque vidéo (activée par un clic sur la vidéo) ----
 
-    /// <summary>Par défaut la piste n° 1, sauf choix mémorisé pour une vidéo du même nom.</summary>
+    /// <summary>
+    /// Présélection, par ordre de priorité : la piste audio qui porte le même nom que la vidéo,
+    /// sinon le choix mémorisé pour une vidéo de ce nom, sinon la piste n° 1.
+    /// </summary>
     private void InitPrincipalAudio()
     {
         _principalAudio.Clear();
         if (_audioOrder.Count == 0) return;
+        TrackInfo? ByTitle(string? title) => string.IsNullOrWhiteSpace(title) ? null
+            : _audioOrder.FirstOrDefault(a => string.Equals(a.Title?.Trim(), title.Trim(), StringComparison.OrdinalIgnoreCase));
         foreach (var v in _videoTracks)
         {
-            int aid = _audioOrder[0].Id;
-            if (_settings.RememberPrincipalAudio && !string.IsNullOrWhiteSpace(v.Title)
+            var match = ByTitle(v.Title);
+            if (match == null && _settings.RememberPrincipalAudio && !string.IsNullOrWhiteSpace(v.Title)
                 && _settings.PrincipalAudioByVideoTitle.TryGetValue(v.Title!.Trim(), out var audioTitle))
-            {
-                var match = _audioOrder.FirstOrDefault(a => string.Equals(a.Title?.Trim(), audioTitle, StringComparison.OrdinalIgnoreCase));
-                if (match != null) aid = match.Id;
-            }
-            _principalAudio[v.Id] = aid;
+                match = ByTitle(audioTitle);
+            _principalAudio[v.Id] = (match ?? _audioOrder[0]).Id;
         }
     }
 
@@ -811,8 +817,11 @@ internal sealed class MainForm : Form
     {
         if (_videoTracks.Count == 0 || _audioOrder.Count == 0) return;
         using var dlg = new PrincipalAudioDialog(_videoTracks, _audioOrder, _principalAudio,
-            _settings.ShowPrincipalAudioOnOpen, _settings.RememberPrincipalAudio);
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            _settings.ShowPrincipalAudioOnOpen, _settings.RememberPrincipalAudio, _settings.PrincipalAudioDialogSize);
+        var answer = dlg.ShowDialog(this);
+        _settings.PrincipalAudioDialogSize = dlg.FinalSize ?? _settings.PrincipalAudioDialogSize;
+        _settings.Save();
+        if (answer != DialogResult.OK) return;
         foreach (var (vid, aid) in dlg.Result) _principalAudio[vid] = aid;
         _settings.ShowPrincipalAudioOnOpen = dlg.ShowOnOpen;
         _settings.RememberPrincipalAudio = dlg.Remember;

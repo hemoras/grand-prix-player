@@ -480,8 +480,79 @@ internal sealed class VideoWindow : Form
     }
 }
 
+/// <summary>
+/// Base des dialogues : redimensionnable, taille mémorisée en unités logiques (96 dpi) pour rester juste
+/// quelle que soit la mise à l'échelle de l'écran. Les classes dérivées terminent leur constructeur par EndLayout().
+/// </summary>
+internal abstract class ResizableDialog : Form
+{
+    private readonly Size _defaultSize, _minSize;
+    private readonly WinBounds? _saved;
+
+    /// <summary>Taille de la zone cliente à la fermeture, en unités logiques, à mémoriser.</summary>
+    public WinBounds? FinalSize { get; private set; }
+
+    protected ResizableDialog(Size defaultLogical, Size minLogical, WinBounds? saved)
+    {
+        // Mise en page suspendue jusqu'à EndLayout() : la mise à l'échelle (écran à 125 %, 150 %…)
+        // s'applique alors à tous les contrôles, déjà créés et dimensionnés.
+        SuspendLayout();
+        _defaultSize = defaultLogical;
+        _minSize = minLogical;
+        _saved = saved;
+        Font = new Font("Segoe UI", 9.5f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        FormBorderStyle = FormBorderStyle.Sizable;
+        SizeGripStyle = SizeGripStyle.Show;
+        MaximizeBox = MinimizeBox = false;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+    }
+
+    protected void EndLayout()
+    {
+        ResumeLayout(false);
+        PerformLayout();
+    }
+
+    protected int S(int v) => LogicalToDeviceUnits(v);
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        var s = _saved is { W: > 0, H: > 0 } ? new Size(_saved.W, _saved.H) : _defaultSize;
+        s = new Size(Math.Max(s.Width, _minSize.Width), Math.Max(s.Height, _minSize.Height));
+        MinimumSize = SizeFromClientSize(new Size(S(_minSize.Width), S(_minSize.Height)));
+        ClientSize = new Size(S(s.Width), S(s.Height));
+
+        // Centré sur la fenêtre parente, sans déborder de l'écran.
+        var wa = Screen.FromControl(Owner ?? this).WorkingArea;
+        Size = new Size(Math.Min(Width, wa.Width), Math.Min(Height, wa.Height));
+        var o = Owner?.Bounds ?? wa;
+        Location = new Point(
+            Math.Clamp(o.X + (o.Width - Width) / 2, wa.Left, Math.Max(wa.Left, wa.Right - Width)),
+            Math.Clamp(o.Y + (o.Height - Height) / 2, wa.Top, Math.Max(wa.Top, wa.Bottom - Height)));
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        FinalSize = new WinBounds { W = ClientSize.Width * 96 / DeviceDpi, H = ClientSize.Height * 96 / DeviceDpi };
+    }
+
+    /// <summary>Le texte d'explication passe à la ligne selon la largeur disponible.</summary>
+    protected static Label WrappingLabel(string text, Control container, int bottomPad)
+    {
+        var label = new Label { AutoSize = true, Text = text, Padding = new Padding(0, 0, 0, bottomPad) };
+        container.SizeChanged += (_, _) =>
+            label.MaximumSize = new Size(Math.Max(50, container.ClientSize.Width - container.Padding.Horizontal - 6), 0);
+        return label;
+    }
+}
+
 /// <summary>Attribution des numéros 1 à 9 aux pistes audio.</summary>
-internal sealed class AudioMapDialog : Form
+internal sealed class AudioMapDialog : ResizableDialog
 {
     private readonly List<TrackInfo> _order;
     private readonly int _currentAid;
@@ -493,32 +564,19 @@ internal sealed class AudioMapDialog : Form
     public bool ShowOnOpen => _chkShow.Checked;
     public bool Remember => _chkRemember.Checked;
 
-    public AudioMapDialog(IEnumerable<TrackInfo> tracks, int currentAid, bool showOnOpen, bool remember)
+    public AudioMapDialog(IEnumerable<TrackInfo> tracks, int currentAid, bool showOnOpen, bool remember, WinBounds? savedSize)
+        : base(new Size(620, 420), new Size(420, 300), savedSize)
     {
         _order = tracks.ToList();
         _currentAid = currentAid;
-
         Text = "Numéros des pistes audio";
-        Font = new Font("Segoe UI", 9.5f);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = MinimizeBox = false;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
         KeyPreview = true;
-        ClientSize = new Size(600, 400);
 
-        var info = new Label
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            Padding = new Padding(0, 0, 0, 8),
-            Text = "Sélectionnez une piste puis tapez le numéro (1 à 9) à lui donner : " +
-                   "les deux pistes échangent leur numéro. En lecture, ce numéro (pavé numérique ou rangée du haut) " +
-                   "bascule instantanément sur la piste.",
-            MaximumSize = new Size(570, 0),
-        };
+        var table = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 5 };
+        var info = WrappingLabel(
+            "Sélectionnez une piste puis tapez le numéro (1 à 9) à lui donner : " +
+            "les deux pistes échangent leur numéro. En lecture, ce numéro (pavé numérique ou rangée du haut) " +
+            "bascule instantanément sur la piste.", table, 8);
 
         _lv.Dock = DockStyle.Fill;
         _lv.View = View.Details;
@@ -526,9 +584,10 @@ internal sealed class AudioMapDialog : Form
         _lv.HideSelection = false;
         _lv.MultiSelect = false;
         _lv.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-        _lv.Columns.Add("N°", 50);
-        _lv.Columns.Add("Piste", 240);
-        _lv.Columns.Add("Détails", 260);
+        _lv.Columns.Add("N°");
+        _lv.Columns.Add("Piste");
+        _lv.Columns.Add("Détails");
+        _lv.SizeChanged += (_, _) => FitColumns();
 
         _chkShow.Text = "Afficher cette fenêtre à chaque ouverture de fichier";
         _chkShow.Checked = showOnOpen;
@@ -549,7 +608,6 @@ internal sealed class AudioMapDialog : Form
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 6, 0, 0) };
         buttons.Controls.AddRange(new Control[] { cancel, ok, down, up });
 
-        var table = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 5 };
         table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -563,6 +621,17 @@ internal sealed class AudioMapDialog : Form
         Controls.Add(table);
 
         Refill(_order.FindIndex(t => t.Id == currentAid) is var i and >= 0 ? i : 0);
+        EndLayout();
+    }
+
+    private void FitColumns()
+    {
+        int w = _lv.ClientSize.Width;
+        if (w <= 0 || _lv.Columns.Count < 3) return;
+        int c0 = S(50), rest = Math.Max(0, w - c0 - 2);
+        _lv.Columns[0].Width = c0;
+        _lv.Columns[1].Width = rest * 50 / 100;
+        _lv.Columns[2].Width = rest - _lv.Columns[1].Width;
     }
 
     private void Refill(int select)
@@ -589,6 +658,7 @@ internal sealed class AudioMapDialog : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        FitColumns();
         ActiveControl = _lv;
         _lv.Focus();
     }
@@ -626,7 +696,7 @@ internal sealed class AudioMapDialog : Form
 }
 
 /// <summary>Choix, pour chaque piste vidéo, de la piste audio activée quand on clique sur cette vidéo.</summary>
-internal sealed class PrincipalAudioDialog : Form
+internal sealed class PrincipalAudioDialog : ResizableDialog
 {
     private sealed record AudioChoice(TrackInfo Track, int Number)
     {
@@ -644,31 +714,21 @@ internal sealed class PrincipalAudioDialog : Form
     public Dictionary<int, int> Result => _rows.ToDictionary(r => r.Video.Id, r => ((AudioChoice)r.Combo.SelectedItem!).Track.Id);
 
     public PrincipalAudioDialog(IReadOnlyList<TrackInfo> videos, IReadOnlyList<TrackInfo> audioOrder,
-                                IReadOnlyDictionary<int, int> current, bool showOnOpen, bool remember)
+                                IReadOnlyDictionary<int, int> current, bool showOnOpen, bool remember, WinBounds? savedSize)
+        : base(new Size(640, Math.Min(640, 250 + 38 * videos.Count)), new Size(460, 260), savedSize)
     {
         Text = "Choix des pistes audio principales";
-        Font = new Font("Segoe UI", 9.5f);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = MinimizeBox = false;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
 
-        var info = new Label
-        {
-            AutoSize = true,
-            MaximumSize = new Size(540, 0),
-            Padding = new Padding(0, 0, 0, 10),
-            Text = "Pour chaque piste vidéo, choisissez la piste audio à écouter quand vous cliquez sur cette vidéo. " +
-                   "Les touches 1 à 9 restent disponibles à tout moment.",
-        };
+        var table = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 1, RowCount = 5 };
+        var info = WrappingLabel(
+            "Pour chaque piste vidéo, choisissez la piste audio à écouter quand vous cliquez sur cette vidéo. " +
+            "Les touches 1 à 9 restent disponibles à tout moment.", table, 10);
 
-        var grid = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Dock = DockStyle.Fill };
+        // Liste des vidéos, avec défilement s'il y en a beaucoup.
+        var scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = new Padding(0) };
+        var grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2 };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 280));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var choices = audioOrder.Select((t, i) => new AudioChoice(t, i + 1)).ToArray();
         for (int i = 0; i < videos.Count; i++)
         {
@@ -680,7 +740,7 @@ internal sealed class PrincipalAudioDialog : Form
                 Text = $"Vidéo {i + 1} — {v.Label}",
                 Margin = new Padding(0, 6, 12, 6),
             };
-            var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
+            var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 3, 4, 3) };
             combo.Items.AddRange(choices);
             int sel = current.TryGetValue(v.Id, out var aid) ? Array.FindIndex(choices, c => c.Track.Id == aid) : 0;
             combo.SelectedIndex = Math.Max(0, sel);
@@ -688,6 +748,7 @@ internal sealed class PrincipalAudioDialog : Form
             grid.Controls.Add(combo, 1, i);
             _rows.Add((v, combo));
         }
+        scroller.Controls.Add(grid);
 
         _chkShow.Text = "Afficher cette fenêtre à chaque ouverture de fichier";
         _chkShow.Checked = showOnOpen;
@@ -705,13 +766,18 @@ internal sealed class PrincipalAudioDialog : Form
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0) };
         buttons.Controls.AddRange(new Control[] { cancel, ok });
 
-        var table = new TableLayoutPanel { AutoSize = true, Padding = new Padding(14), ColumnCount = 1, Dock = DockStyle.Fill };
-        table.Controls.Add(info);
-        table.Controls.Add(grid);
-        table.Controls.Add(_chkShow);
-        table.Controls.Add(_chkRemember);
-        table.Controls.Add(buttons);
+        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        table.Controls.Add(info, 0, 0);
+        table.Controls.Add(scroller, 0, 1);
+        table.Controls.Add(_chkShow, 0, 2);
+        table.Controls.Add(_chkRemember, 0, 3);
+        table.Controls.Add(buttons, 0, 4);
         Controls.Add(table);
+        EndLayout();
     }
 }
 
@@ -729,6 +795,9 @@ internal sealed class FullscreenBar : Form
 
     public FullscreenBar(Action back, Action playPause, Action fwd, Action<double> seek)
     {
+        // Mise en page suspendue : sur un écran agrandi (125 %, 150 %…), déclarer l'échelle déclenche sinon
+        // un redimensionnement immédiat, avant que les boutons existent.
+        SuspendLayout();
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
@@ -747,6 +816,7 @@ internal sealed class FullscreenBar : Form
         Seek.Committed += seek;
         Seek.Scrubbing += v => _time.Text = $"{Fmt(v)} / {Fmt(_duration)}";
         Controls.AddRange(new Control[] { Seek, _back, _play, _fwd, _time, _audio });
+        ResumeLayout(false);
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -780,6 +850,7 @@ internal sealed class FullscreenBar : Form
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
+        if (_play is null) return; // appelé pendant la construction
         int S(int v) => LogicalToDeviceUnits(v);
         int W = ClientSize.Width, pad = S(24);
         Seek.SetBounds(pad, S(8), Math.Max(10, W - 2 * pad), S(22));

@@ -46,6 +46,9 @@ internal sealed class AppSettings
     public Dictionary<string, string> PrincipalAudioByVideoTitle { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool ShowPrincipalAudioOnOpen { get; set; } = true;
     public bool RememberPrincipalAudio { get; set; } = true;
+    /// <summary>Tailles des dialogues, en unités logiques (96 dpi) : X et Y inutilisés.</summary>
+    public WinBounds? AudioMapDialogSize { get; set; }
+    public WinBounds? PrincipalAudioDialogSize { get; set; }
     public string? LastFolder { get; set; }
 
     private static string FilePath => Path.Combine(
